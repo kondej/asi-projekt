@@ -1,6 +1,6 @@
 # docker/ — obrazy kontenerów
 
-> Scaffold for Sprint 4 and Sprint 5 — do not implement before these sprints.
+> Scaffold do rozwijania w Sprintach 4 i 5. Dockerfile i Compose piszą zespoły.
 
 | Plik | Sprint | Kontrakt |
 |---|---|---|
@@ -11,3 +11,24 @@
 | `docker-compose.yml` (katalog główny) | S5 | usługi `api`, `ui` i `db` (Postgres z nazwanym wolumenem), konfiguracja z `.env`, healthchecki |
 
 Na potrzeby Cloud Run obraz API budujemy jako `linux/amd64` (pre-flight w S5, wdrożenie w S6).
+
+## Sprint 4 — lokalna weryfikacja kontenera API
+
+Po przygotowaniu `docker/api.Dockerfile` można zbudować obraz poleceniem:
+
+```bash
+docker build -f docker/api.Dockerfile -t asi-api:s4 .
+```
+
+Następnie zespół uruchamia kontener z `PORT`, konfiguracją `API_KEY`, trybem `sql`
+i **wolumenem na bazę SQLite**. Ścieżka wolumenu i zmienna `DATABASE_URL` muszą
+odpowiadać zaimplementowanej konfiguracji. Do obrazu nie kopiujcie `.env`,
+sekretów, pełnych danych ani lokalnych artefaktów nieprzeznaczonych do wdrożenia.
+
+Sprawdźcie wspólnym smoke testem `/healthz`, `/predict`, zapis rekordu i brak
+publicznego dostępu do `/predict` bez tokenu. Powtórzcie uruchomienie z limitem
+`docker run --memory ...`. Konkretny limit dobierzcie do waszego modelu i zanotujcie
+wynik. **Pełny trening i pobieranie W&B nie są częścią smoke testu API.**
+
+Obraz musi umieć wczytać wybrany model ze Sprintu 3, dlatego wersje bibliotek
+modelowych muszą być zgodne z pakietem modelu; sam `preflight-s4.txt` nie wystarczy.

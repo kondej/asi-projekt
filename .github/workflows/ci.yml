@@ -35,20 +35,22 @@ jobs:
           environment-file: environment.yml
           cache-environment: true
 
-      - name: Instalacja zależności Sprint 2
-        run: python -m pip install -r requirements/preflight-s2.txt -c constraints.txt
-
-      - name: Cache pip (Sprinty 2 i 3)
+      - name: Cache pip (Sprinty 2–4)
         uses: actions/cache@v4
         with:
           path: ~/.cache/pip
-          key: pip-${{ runner.os }}-${{ hashFiles('requirements/preflight-s2.txt', 'requirements/preflight-s3.txt', 'constraints.txt') }}
+          key: pip-${{ runner.os }}-${{ hashFiles('requirements/preflight-s2.txt', 'requirements/preflight-s3.txt', 'requirements/preflight-s4.txt', 'constraints.txt') }}
 
-      - name: Instalacja zależności Sprintów 2 i 3
+      - name: Instalacja zależności Sprintów 2–4
         run: |
           python -m pip install -r requirements/preflight-s2.txt -c constraints.txt
           python -m pip install -r requirements/preflight-s3.txt -c constraints.txt
+          python -m pip install -r requirements/preflight-s4.txt -c constraints.txt
           python -m pip check
+
+      - name: S4 – importy API, test client i SQLite
+        run: |
+          python -c "from fastapi import FastAPI; from fastapi.testclient import TestClient; from sqlalchemy import create_engine; from pydantic_settings import BaseSettings; import uvicorn; import httpx; print('S4 dependencies OK')"
 
       - name: Instalacja pakietu projektu
         run: python -m pip install --no-deps -e .
@@ -90,8 +92,8 @@ jobs:
 # Testy nodów i pakietu modelu dodaje zespół w tests/; pytest je wykrywa.
       # S2: `kedro run --env ci` należy uruchamiać na próbce CI po ukończeniu pipeline'u.
       # Nie uruchamiamy go bezwarunkowo w pustym szablonie (brak nodów).
-      # S3: tests/test_model_package.py — zapis → odczyt → predykcja pakietu modelu
-      #     (także w świeżym procesie), bez W&B (WANDB_MODE=disabled), bez pełnych danych
-      #     i bez treningu AutoGluona (mock TabularPredictor). Smoke `production` — poza CI.
-      # S4: testy API (tests/api/) bez prawdziwego modelu i bazy danych.
+      # S3: testy zapisu i odczytu modelu bez logowania do W&B ani treningu AutoGluona.
+      # S4: testy API w tests/api/ z modelem testowym i tymczasowa SQLite.
+      # Referencja nie zawiera aplikacji FastAPI; zespol dodaje testy i implementacje.
+      # Prawdziwy kontener, model i smoke z SQLite sa sprawdzane lokalnie poza CI.
       # S6 (OPTIONAL): deploy z CI jako osobny workflow.
