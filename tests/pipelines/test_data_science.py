@@ -238,9 +238,14 @@ def test_run_experiments_returns_empty_table_when_disabled(project, evaluation, 
     )
 
     assert table.empty
-    assert {"model_name", "model_format", "f1", "predict_time_ms", "package_size_kb"} <= set(
-        table.columns
-    )
+    assert {
+        "model_name",
+        "model_format",
+        "f1",
+        "predict_time_ms",
+        "package_size_kb",
+        "process_rss_mb",
+    } <= set(table.columns)
 
 
 def test_run_experiments_compares_baseline_and_autogluon_with_mocks(
@@ -340,18 +345,26 @@ def test_run_experiments_compares_baseline_and_autogluon_with_mocks(
     assert list(table["model_name"]) == ["logistic_regression", "ag_fast"]
     assert list(table["model_format"]) == ["sklearn-joblib", "autogluon"]
     assert (table["package_size_kb"] > 0).all()
+    assert (table["process_rss_mb"] > 10.0).all()
     assert (table["predict_time_ms"] >= 0).all()
     assert not (pkg_dir / SKLEARN_MODEL_FILENAME).exists()
     assert (pkg_dir / "model" / "predictor.pkl").is_file()
     assert metadata["model_name"] == "ag_fast"
     assert metadata["model_format"] == "autogluon"
     assert len(logged_runs) == 2
-    assert {run["init"]["config"]["model_name"] for run in logged_runs} == {
-        "logistic_regression",
-        "ag_fast",
-    }
+    runs_by_name = {run["init"]["config"]["model_name"]: run for run in logged_runs}
+    assert set(runs_by_name) == {"logistic_regression", "ag_fast"}
+    baseline_cfg = runs_by_name["logistic_regression"]["init"]["config"]
+    assert baseline_cfg["kind"] == "baseline"
+    assert baseline_cfg["estimator"] == "LogisticRegression"
+    assert baseline_cfg["hyperparameters"]["max_iter"] == 1000
+    assert baseline_cfg["hyperparameters"]["C"] == 1.0
+    assert baseline_cfg["hyperparameters"]["penalty"] == "l2"
+    assert baseline_cfg["hyperparameters"]["solver"] == "lbfgs"
+    assert "preprocessing" in baseline_cfg
     assert all("git_sha" in run["init"]["config"] for run in logged_runs)
     assert all("data_fingerprint" in run["init"]["config"] for run in logged_runs)
+    assert all(run["log"]["process_rss_mb"] > 10.0 for run in logged_runs)
 
 
 def test_pipeline_uses_agreed_dataset_and_parameter_names():

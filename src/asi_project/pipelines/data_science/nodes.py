@@ -1,15 +1,18 @@
+import json
 import os
 import shutil
 import statistics
+import subprocess
+import sys
 import tempfile
 import time
-import tracemalloc
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pandas as pd
+import psutil
 from sklearn.dummy import DummyClassifier
 from sklearn.pipeline import Pipeline
 
@@ -191,25 +194,21 @@ def _package_size_kb(package_dir: Path) -> float:
     return round(total_bytes / 1024.0, 2)
 
 
-def _measure_load_and_predict(
+def _process_rss_mb() -> float:
+    return psutil.Process(os.getpid()).memory_info().rss / (1024.0 * 1024.0)
+
+
+def _measure_load_and_predict_in_process(
     package_dir: Path,
     contract: DatasetContract,
     X_test: pd.DataFrame,
     *,
     repeats: int = 5,
 ) -> tuple[float, float, float, pd.DataFrame]:
-    was_tracing = tracemalloc.is_tracing()
-    if not was_tracing:
-        tracemalloc.start()
-    try:
-        tracemalloc.reset_peak()
-        t_load_start = time.perf_counter()
-        package = load_model_package(package_dir, contract=contract)
-        load_time_ms = (time.perf_counter() - t_load_start) * 1000.0
-        _, peak_bytes = tracemalloc.get_traced_memory()
-    finally:
-        if not was_tracing:
-            tracemalloc.stop()
+    t_load_start = time.perf_counter()
+    package = load_model_package(package_dir, contract=contract)
+    load_time_ms = (time.perf_counter() - t_load_start) * 1000.0
+    rss_after_load_mb = _process_rss_mb()
 
     # Rozgrzewka przed pomiarem latencji (pomija jednorazowe koszty inicjalizacji).
     out = predict_from_package(package, X_test)
@@ -218,13 +217,142 @@ def _measure_load_and_predict(
         t_pred_start = time.perf_counter()
         out = predict_from_package(package, X_test)
         latencies_ms.append((time.perf_counter() - t_pred_start) * 1000.0)
+    rss_after_predict_mb = _process_rss_mb()
 
     return (
         round(load_time_ms, 2),
-        round(peak_bytes / (1024.0 * 1024.0), 3),
+        round(max(rss_after_load_mb, rss_after_predict_mb), 2),
         round(statistics.median(latencies_ms), 2),
         out,
     )
+
+
+def _measure_worker_cli(argv: Sequence[str]) -> None:
+    package_dir, dataset_id, x_test_path, metrics_path, pred_path, repeats = argv
+    contract = get_dataset_contract(dataset_id)
+    X_test = pd.read_pickle(x_test_path)
+    load_ms, rss_mb, pred_ms, out = _measure_load_and_predict_in_process(
+        Path(package_dir),
+        contract,
+        X_test,
+        repeats=int(repeats),
+    )
+    out.to_pickle(pred_path)
+    Path(metrics_path).write_text(
+        json.dumps(
+            {
+                "load_time_ms": load_ms,
+                "process_rss_mb": rss_mb,
+                "predict_time_ms": pred_ms,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def _should_use_subprocess_measurement(model_format: str) -> bool:
+    if (
+        load_model_package.__module__ != "asi_project.model_package"
+        or predict_from_package.__module__ != "asi_project.model_package"
+    ):
+        return False
+    if model_format == MODEL_FORMAT_AUTOGLUON:
+        ag_mod = sys.modules.get("autogluon.tabular")
+        if ag_mod is not None and getattr(ag_mod, "__file__", None) is None:
+            return False
+    return True
+
+
+def _measure_load_and_predict_subprocess(
+    package_dir: Path,
+    contract: DatasetContract,
+    X_test: pd.DataFrame,
+    work_dir: Path,
+    *,
+    repeats: int = 5,
+) -> tuple[float, float, float, pd.DataFrame]:
+    x_test_path = work_dir / "x_test.pkl"
+    metrics_path = work_dir / "measure_metrics.json"
+    pred_path = work_dir / "measure_preds.pkl"
+    X_test.to_pickle(x_test_path)
+
+    src_dir = Path(__file__).resolve().parents[3]
+    env = {
+        **os.environ,
+        "WANDB_MODE": "disabled",
+        "PYTHONPATH": os.pathsep.join(filter(None, [str(src_dir), os.environ.get("PYTHONPATH")])),
+    }
+    script = (
+        "import sys; "
+        "from asi_project.pipelines.data_science.nodes import _measure_worker_cli; "
+        "_measure_worker_cli(sys.argv[1:])"
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            script,
+            str(package_dir),
+            contract.dataset_id,
+            str(x_test_path),
+            str(metrics_path),
+            str(pred_path),
+            str(repeats),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env=env,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"Pomiar RSS w czystym procesie nie powiódł się (kod {result.returncode}):\n"
+            f"{result.stderr}"
+        )
+
+    measured = json.loads(metrics_path.read_text(encoding="utf-8"))
+    out = pd.read_pickle(pred_path)
+    return (
+        float(measured["load_time_ms"]),
+        float(measured["process_rss_mb"]),
+        float(measured["predict_time_ms"]),
+        out,
+    )
+
+
+def _measure_load_and_predict(
+    package_dir: Path,
+    contract: DatasetContract,
+    X_test: pd.DataFrame,
+    *,
+    model_format: str = MODEL_FORMAT_SKLEARN,
+    work_dir: Path | None = None,
+    repeats: int = 5,
+) -> tuple[float, float, float, pd.DataFrame]:
+    if not _should_use_subprocess_measurement(model_format):
+        return _measure_load_and_predict_in_process(
+            package_dir,
+            contract,
+            X_test,
+            repeats=repeats,
+        )
+    if work_dir is not None:
+        return _measure_load_and_predict_subprocess(
+            package_dir,
+            contract,
+            X_test,
+            work_dir,
+            repeats=repeats,
+        )
+    with tempfile.TemporaryDirectory(prefix="measure_rss_") as tmp_dir:
+        return _measure_load_and_predict_subprocess(
+            package_dir,
+            contract,
+            X_test,
+            Path(tmp_dir),
+            repeats=repeats,
+        )
 
 
 def _log_experiment_to_wandb(
@@ -257,7 +385,7 @@ def _log_experiment_to_wandb(
                 "predict_time_ms": float(row["predict_time_ms"]),
                 "load_time_ms": float(row["load_time_ms"]),
                 "package_size_kb": float(row["package_size_kb"]),
-                "load_peak_memory_mb": float(row["load_peak_memory_mb"]),
+                "process_rss_mb": float(row["process_rss_mb"]),
             }
         )
     finally:
@@ -295,9 +423,16 @@ def _evaluate_and_log_candidate(
         library_versions=library_versions,
     )
     with tempfile.TemporaryDirectory(prefix=f"exp_{model_name}_") as tmp_dir:
-        pkg_dir = save_model_package(model, metadata, Path(tmp_dir) / "pkg", contract=contract)
+        tmp_path = Path(tmp_dir)
+        pkg_dir = save_model_package(model, metadata, tmp_path / "pkg", contract=contract)
         size_kb = _package_size_kb(pkg_dir)
-        load_ms, peak_mb, pred_ms, pred_out = _measure_load_and_predict(pkg_dir, contract, X_test)
+        load_ms, rss_mb, pred_ms, pred_out = _measure_load_and_predict(
+            pkg_dir,
+            contract,
+            X_test,
+            model_format=model_format,
+            work_dir=tmp_path,
+        )
 
     if package_save_path is not None:
         target_dir = Path(package_save_path)
@@ -315,7 +450,7 @@ def _evaluate_and_log_candidate(
         "predict_time_ms": pred_ms,
         "load_time_ms": load_ms,
         "package_size_kb": size_kb,
-        "load_peak_memory_mb": peak_mb,
+        "process_rss_mb": rss_mb,
         "git_sha": git_sha,
         "data_fingerprint": data_fingerprint,
     }
@@ -366,6 +501,38 @@ def _train_autogluon_candidate(
     return predictor, metrics
 
 
+def _json_safe_value(value: Any) -> Any:
+    if value is None or isinstance(value, bool | int | float | str):
+        return value
+    return str(value)
+
+
+def _baseline_training_config(model: Any) -> dict[str, Any]:
+    estimator = model
+    if isinstance(model, Pipeline) and "model" in model.named_steps:
+        estimator = model.named_steps["model"]
+    elif hasattr(model, "named_steps") and model.named_steps:
+        estimator = list(model.named_steps.values())[-1]
+
+    hyperparameters: dict[str, Any] = {}
+    if hasattr(estimator, "get_params"):
+        hyperparameters = {
+            str(key): _json_safe_value(val) for key, val in estimator.get_params(deep=False).items()
+        }
+
+    config: dict[str, Any] = {
+        "kind": "baseline",
+        "estimator": type(estimator).__name__,
+        "hyperparameters": hyperparameters,
+    }
+    if isinstance(model, Pipeline) and "preprocessing" in model.named_steps:
+        config["preprocessing"] = (
+            "ColumnTransformer(numeric: median+StandardScaler, "
+            "categorical: most_frequent+OneHotEncoder)"
+        )
+    return config
+
+
 def run_experiments(
     model: Pipeline,
     X_train: pd.DataFrame,
@@ -390,7 +557,7 @@ def run_experiments(
         "predict_time_ms",
         "load_time_ms",
         "package_size_kb",
-        "load_peak_memory_mb",
+        "process_rss_mb",
         "git_sha",
         "data_fingerprint",
     ]
@@ -423,7 +590,7 @@ def run_experiments(
             git_sha=git_sha,
             library_versions=library_versions,
             data_mode=data_mode,
-            extra_config={"kind": "baseline"},
+            extra_config=_baseline_training_config(model),
             wandb_enabled=wandb_enabled,
             wandb_project=wandb_project,
             wandb_entity=wandb_entity,

@@ -17,18 +17,18 @@ Po Sprincie 2 mamy w Kedro pipeline `LogisticRegression` dla zbioru `online_shop
 
 ## Decyzja
 
-Wybieramy Opcję A, czyli model `ag_fast` przekazywany jako pakiet z metadanymi. Poprawia on F1 z `0.0728` do `0.4150` i wykrywa 64% sesji zakupowych przy rozmiarze ok. 3.5 MB. Pakiet budujemy przez `model_package.py` (zapisany model + `metadata.json`) i wysyłamy do W&B pod aliasem `production`. Ten sam moduł obsługuje AutoGluona i `scikit-learn`, więc ewentualna podmiana modelu w W&B nie wymaga zmian w API.
+Wybieramy Opcję A, czyli model `ag_fast` przekazywany jako pakiet z metadanymi. Poprawia on F1 z `0.0728` do `0.4099` i wykrywa ponad 54% sesji zakupowych przy rozmiarze pakietu ok. `3.08 MB` i całkowitej pamięci procesu RSS `178.82 MB`. Pakiet budujemy przez `model_package.py` (zapisany model + `metadata.json`) i wysyłamy do W&B pod aliasem `production`. Ten sam moduł obsługuje AutoGluona i `scikit-learn`, więc ewentualna podmiana modelu w W&B nie wymaga zmian w API.
 
 | Wielkość | Wartość | Skąd pochodzi |
 |---|---|---|
-| F1 na zbiorze testowym (`n_test = 2441`) | `ag_fast`: `0.4150`, `ag_good`: `0.4134`, `LogisticRegression`: `0.0728` | W&B i `experiment_comparison.csv` |
-| Recall klasy pozytywnej | `ag_fast`: `0.6387`, `ag_good`: `0.5812`, `LogisticRegression`: `0.0393` | W&B i `experiment_comparison.csv` |
-| Czas predykcji (`2441` wierszy) | `LogisticRegression`: `14.5 ms`, `ag_fast`: `67.8 ms`, `ag_good`: `85.9 ms` | pomiar lokalny na pakiecie |
-| Rozmiar pakietu i pamięć przy ładowaniu | `LogisticRegression`: `8.3 KB` / `0.06 MB`, `ag_fast`: `3.5 MB` / `1.5 MB`, `ag_good`: `82.6 MB` / `1.5 MB` | katalog pakietu, pomiar przy odczycie |
+| F1 na zbiorze testowym (`n_test = 2441`) | `ag_fast`: `0.4099`, `ag_good`: `0.4153`, `LogisticRegression`: `0.0728` | W&B i `experiment_comparison.csv` |
+| Recall klasy pozytywnej | `ag_fast`: `0.5445`, `ag_good`: `0.5838`, `LogisticRegression`: `0.0393` | W&B i `experiment_comparison.csv` |
+| Czas predykcji (`2441` wierszy) | `LogisticRegression`: `15.36 ms`, `ag_fast`: `49.72 ms`, `ag_good`: `66.32 ms` | pomiar lokalny na pakiecie w czystym procesie |
+| Rozmiar pakietu i pamięć procesu (RSS) | `LogisticRegression`: `8.30 KB` / `150.68 MB`, `ag_fast`: `3.08 MB` / `178.82 MB`, `ag_good`: `82.46 MB` / `178.86 MB` | katalog pakietu, pomiar RSS przez `psutil` |
 
 ## Odrzucone alternatywy
 
-Opcję B odrzuciliśmy, bo `ag_good` uzyskał niższe F1 (`0.4134`) i słabszy recall niż `ag_fast`, a jego pakiet waży aż 82.6 MB zamiast 3.5 MB.
+Opcję B odrzuciliśmy, bo `ag_good` daje jedynie minimalnie wyższe F1 (`0.4153` vs `0.4099`), ale jest wolniejszy w predykcji (`66.32 ms` vs `49.72 ms`), ma niższy precision, a jego pakiet zajmuje aż `82.46 MB` zamiast `3.08 MB`.
 
 Opcję C odrzuciliśmy, bo `LogisticRegression` wykrywa niespełna 4% zakupów (`F1 = 0.0728`) i słabo nadaje się do decyzji o wyświetleniu rabatu. Z kolei przekazywanie surowego pliku modelu bez `metadata.json` wymuszałoby ręczne pilnowanie cech i klasy pozytywnej w API.
 
@@ -41,3 +41,4 @@ Trening, smoke test oraz przyszłe API korzystają z tych samych funkcji zapisu,
 | Data | Zmiana |
 |---|---|
 | 2026-11-26 | utworzenie |
+| 2026-12-07 | aktualizacja pomiaru pamięci na RSS procesu (`psutil`) |
