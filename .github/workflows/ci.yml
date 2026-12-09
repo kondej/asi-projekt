@@ -39,13 +39,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pip
-          key: pip-${{ runner.os }}-${{ hashFiles('requirements/preflight-s2.txt', 'requirements/preflight-s3.txt', 'requirements/preflight-s4.txt', 'constraints.txt') }}
+          key: pip-${{ runner.os }}-${{ hashFiles('requirements/preflight-s2.txt', 'requirements/preflight-s3.txt', 'requirements/preflight-s4.txt', 'requirements/api.txt', 'constraints.txt') }}
 
       - name: Instalacja zależności Sprintów 2–4
         run: |
           python -m pip install -r requirements/preflight-s2.txt -c constraints.txt
           python -m pip install -r requirements/preflight-s3.txt -c constraints.txt
           python -m pip install -r requirements/preflight-s4.txt -c constraints.txt
+          python -m pip install -r requirements/api.txt -c constraints.txt
           python -m pip check
 
       - name: S4 – importy API, test client i SQLite
