@@ -191,9 +191,7 @@ def read_sqlite_count(db_path: Path) -> int:
     try:
         with contextlib.closing(_open_sqlite_readonly(db_path)) as conn:
             if not _sqlite_table_exists(conn, PREDICTIONS_TABLE):
-                raise SmokeError(
-                    f"W bazie SQLite {db_path} brakuje tabeli {PREDICTIONS_TABLE!r}."
-                )
+                raise SmokeError(f"W bazie SQLite {db_path} brakuje tabeli {PREDICTIONS_TABLE!r}.")
             row = conn.execute(f"SELECT COUNT(*) FROM {PREDICTIONS_TABLE}").fetchone()
             return int(row[0]) if row is not None else 0
     except sqlite3.Error as error:
