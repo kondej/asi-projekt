@@ -94,7 +94,8 @@ jobs:
       # S2: `kedro run --env ci` należy uruchamiać na próbce CI po ukończeniu pipeline'u.
       # Nie uruchamiamy go bezwarunkowo w pustym szablonie (brak nodów).
       # S3: testy zapisu i odczytu modelu bez logowania do W&B ani treningu AutoGluona.
-      # S4: testy API w tests/api/ z modelem testowym i tymczasowa SQLite.
-      # Referencja nie zawiera aplikacji FastAPI; zespol dodaje testy i implementacje.
-      # Prawdziwy kontener, model i smoke z SQLite sa sprawdzane lokalnie poza CI.
+      # S4: krok `pytest` uruchamia tests/api/ (m.in. test_api.py): aplikacja FastAPI przez
+      #     TestClient z atrapą pakietu modelu i tymczasową SQLite — bez W&B, bez artefaktu
+      #     AutoGluona i bez produkcyjnej bazy. Prawdziwy kontener z modelem `production`,
+      #     wolumen SQLite i limit pamięci są sprawdzane lokalnie poza CI (docker/README.md).
       # S6 (OPTIONAL): deploy z CI jako osobny workflow.
