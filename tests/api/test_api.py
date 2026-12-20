@@ -14,9 +14,12 @@ import numpy as np
 import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session
 
 from asi_project.api import main
 from asi_project.api.auth import API_KEY_HEADER_NAME
+from asi_project.api.repository import PredictionRecord
 from asi_project.api.settings import ApiSettings, PersistenceMode, get_settings
 from asi_project.model_package import ModelPackage
 
@@ -293,3 +296,80 @@ def test_predict_returns_401_when_server_has_no_api_key_configured(
     response = client.post("/predict", json=valid_payload(), headers=auth_headers(""))
 
     assert response.status_code == 401
+
+
+# --- persistence: sql / disabled -------------------------------------------------
+
+
+def _read_records(db_path: Path) -> list[PredictionRecord]:
+    engine = create_engine(f"sqlite:///{db_path}")
+    try:
+        with Session(engine) as session:
+            return list(session.scalars(select(PredictionRecord).order_by(PredictionRecord.id)))
+    finally:
+        engine.dispose()
+
+
+def test_sql_mode_saves_prediction_record(client: TestClient, db_path: Path) -> None:
+    payload = valid_payload()
+
+    response = client.post("/predict", json=payload, headers=auth_headers())
+
+    assert response.status_code == 200
+    records = _read_records(db_path)
+    assert len(records) == 1
+    record = records[0]
+    assert record.payload == payload
+    assert record.prediction == response.json()["prediction"]
+    assert record.probability == pytest.approx(response.json()["probability"])
+    assert record.model_version == EXPECTED_MODEL_VERSION
+    assert record.timestamp is not None
+
+
+def test_sql_mode_saves_one_record_per_prediction(client: TestClient, db_path: Path) -> None:
+    for product_related in (1, 18, 30):
+        response = client.post(
+            "/predict",
+            json=valid_payload(ProductRelated=product_related),
+            headers=auth_headers(),
+        )
+        assert response.status_code == 200
+
+    records = _read_records(db_path)
+    assert [record.prediction for record in records] == [0, 1, 1]
+
+
+def test_sql_mode_does_not_save_rejected_requests(client: TestClient, db_path: Path) -> None:
+    client.post("/predict", json=valid_payload())
+    client.post("/predict", json=valid_payload(), headers=auth_headers("wrong-key"))
+    client.post("/predict", json=valid_payload(BounceRates=2.0), headers=auth_headers())
+
+    assert _read_records(db_path) == []
+
+
+def test_disabled_mode_predicts_without_saving(
+    make_client: Callable[[PersistenceMode], TestClient], db_path: Path
+) -> None:
+    client = make_client("disabled")
+
+    response = client.post("/predict", json=valid_payload(), headers=auth_headers())
+
+    assert response.status_code == 200
+    assert response.json()["prediction"] == 1
+    assert not db_path.exists()
+
+
+# --- model ładowany raz -----------------------------------------------------------
+
+
+def test_model_is_loaded_once_at_startup_not_per_request(
+    client: TestClient, fake_loader: FakeLoader
+) -> None:
+    assert fake_loader.calls == 1
+
+    client.get("/healthz")
+    for _ in range(3):
+        client.post("/predict", json=valid_payload(), headers=auth_headers())
+
+    assert fake_loader.calls == 1
+    assert len(fake_loader.package.model.seen) == 3
