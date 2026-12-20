@@ -1,0 +1,45 @@
+# Kontekst budowania obrazu API (docker/api.Dockerfile).
+# Zasada: wykluczamy wszystko, a potem jawnie wpuszczamy tylko to, czego potrzebuje usługa.
+*
+
+# --- Co trafia do obrazu ------------------------------------------------------
+!pyproject.toml
+!README.md
+!constraints.txt
+!requirements/api.txt
+!src/
+# Jedyny dozwolony fragment data/: pakiet modelu produkcyjnego (model/ + metadata.json).
+!data/06_models/model_package/
+
+# --- Nigdy w obrazie (także gdyby zostały wpuszczone wyżej) ---------------------
+# Sekrety i konfiguracja lokalna
+.env
+.env.*
+**/.env
+**/.env.*
+conf/local/
+# Dane surowe, pośrednie, raporty i bazy SQLite
+data/01_raw/
+data/02_intermediate/
+data/08_reporting/
+**/*.db
+**/*.sqlite
+**/*.sqlite3
+# Lokalne artefakty i git
+.git/
+wandb/
+**/wandb/
+notebooks/
+mlruns/
+# Cache Pythona i narzędzi
+**/__pycache__/
+**/*.py[cod]
+**/*.egg-info/
+**/.pytest_cache/
+**/.ruff_cache/
+**/.ipynb_checkpoints/
+.venv/
+build/
+dist/
+# Systemowe
+**/.DS_Store
