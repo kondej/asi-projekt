@@ -213,3 +213,83 @@ def test_predict_applies_input_normalization_before_model(
     seen = fake_loader.package.model.seen[-1]
     assert list(seen.columns) == FEATURES
     assert seen["Month"].iloc[0] == "Jun"
+
+
+# --- /predict: walidacja wejścia (422) ----------------------------------------
+
+
+def _payload_without(field: str) -> dict[str, Any]:
+    payload = valid_payload()
+    del payload[field]
+    return payload
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param(_payload_without("ProductRelated"), id="missing-field"),
+        pytest.param(valid_payload(PageValues=12.5), id="excluded-feature-PageValues"),
+        pytest.param(valid_payload(Administrative="two"), id="string-instead-of-int"),
+        pytest.param(valid_payload(Administrative=-1), id="negative-count"),
+        pytest.param(valid_payload(BounceRates=1.5), id="rate-above-1"),
+        pytest.param(valid_payload(Month="Smarch"), id="unknown-month"),
+        pytest.param(valid_payload(VisitorType="Robot"), id="unknown-visitor-type"),
+        pytest.param(valid_payload(Weekend="yes"), id="string-instead-of-bool"),
+        pytest.param(valid_payload(Region=0), id="category-code-below-1"),
+        pytest.param({}, id="empty-body"),
+    ],
+)
+def test_predict_rejects_invalid_payload_with_422(
+    client: TestClient, fake_loader: FakeLoader, payload: dict[str, Any]
+) -> None:
+    response = client.post("/predict", json=payload, headers=auth_headers())
+
+    assert response.status_code == 422
+    assert fake_loader.package.model.seen == []
+
+
+def test_predict_rejects_non_json_body_with_422(client: TestClient) -> None:
+    response = client.post(
+        "/predict",
+        content="not json",
+        headers={**auth_headers(), "Content-Type": "application/json"},
+    )
+
+    assert response.status_code == 422
+
+
+# --- /predict: autoryzacja (401) ------------------------------------------------
+
+
+def test_predict_without_api_key_returns_401(client: TestClient, fake_loader: FakeLoader) -> None:
+    response = client.post("/predict", json=valid_payload())
+
+    assert response.status_code == 401
+    assert fake_loader.package.model.seen == []
+
+
+@pytest.mark.parametrize("token", ["wrong-key", "", API_KEY + "x", API_KEY.upper()])
+def test_predict_with_invalid_api_key_returns_401(
+    client: TestClient, fake_loader: FakeLoader, token: str
+) -> None:
+    response = client.post("/predict", json=valid_payload(), headers=auth_headers(token))
+
+    assert response.status_code == 401
+    assert fake_loader.package.model.seen == []
+
+
+def test_predict_returns_401_when_server_has_no_api_key_configured(
+    make_client: Callable[[PersistenceMode], TestClient], tmp_path: Path, db_path: Path
+) -> None:
+    client = make_client("sql")
+    client.app.dependency_overrides[get_settings] = lambda: ApiSettings(
+        _env_file=None,
+        api_key="",
+        model_path=tmp_path / "model_package",
+        persistence_mode="sql",
+        database_url=f"sqlite:///{db_path}",
+    )
+
+    response = client.post("/predict", json=valid_payload(), headers=auth_headers(""))
+
+    assert response.status_code == 401
