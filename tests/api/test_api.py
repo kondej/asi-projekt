@@ -6,6 +6,8 @@ Testy nie korzystają z prawdziwego modelu AutoGluon, W&B ani produkcyjnej bazy:
 Aplikacja startuje przez `lifespan`, tak jak w kontenerze.
 """
 
+import json
+import logging
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -373,3 +375,78 @@ def test_model_is_loaded_once_at_startup_not_per_request(
 
     assert fake_loader.calls == 1
     assert len(fake_loader.package.model.seen) == 3
+
+
+# --- logi JSON --------------------------------------------------------------------
+
+
+def _prediction_logs(caplog: pytest.LogCaptureFixture) -> list[dict[str, Any]]:
+    return [
+        json.loads(record.getMessage())
+        for record in caplog.records
+        if record.name == main.PREDICTION_LOGGER_NAME
+    ]
+
+
+def test_each_prediction_emits_valid_json_log(
+    client: TestClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.INFO, logger=main.PREDICTION_LOGGER_NAME):
+        response = client.post("/predict", json=valid_payload(), headers=auth_headers())
+        client.post("/predict", json=valid_payload(ProductRelated=1), headers=auth_headers())
+
+    assert response.status_code == 200
+    logs = _prediction_logs(caplog)
+    assert len(logs) == 2
+    first = logs[0]
+    assert first["event"] == "prediction"
+    assert first["severity"] == "INFO"
+    assert first["endpoint"] == "/predict"
+    assert first["model_version"] == EXPECTED_MODEL_VERSION
+    assert first["prediction"] == response.json()["prediction"]
+    assert first["probability"] == pytest.approx(response.json()["probability"])
+    assert first["persistence"] == "sql"
+    assert isinstance(first["latency_ms"], int | float)
+    assert first["latency_ms"] >= 0
+    assert first["timestamp"]
+    assert logs[1]["prediction"] == 0
+
+
+def test_prediction_log_reports_disabled_persistence(
+    make_client: Callable[[PersistenceMode], TestClient], caplog: pytest.LogCaptureFixture
+) -> None:
+    client = make_client("disabled")
+
+    with caplog.at_level(logging.INFO, logger=main.PREDICTION_LOGGER_NAME):
+        client.post("/predict", json=valid_payload(), headers=auth_headers())
+
+    assert [log["persistence"] for log in _prediction_logs(caplog)] == ["disabled"]
+
+
+def test_rejected_requests_do_not_emit_prediction_log(
+    client: TestClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.INFO, logger=main.PREDICTION_LOGGER_NAME):
+        client.post("/predict", json=valid_payload())
+        client.post("/predict", json=valid_payload(Month="Smarch"), headers=auth_headers())
+
+    assert _prediction_logs(caplog) == []
+
+
+def test_logs_do_not_contain_api_key(
+    client: TestClient,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with caplog.at_level(logging.DEBUG):
+        client.get("/healthz")
+        client.post("/predict", json=valid_payload(), headers=auth_headers())
+        client.post("/predict", json=valid_payload(), headers=auth_headers("wrong-key"))
+
+    captured = capsys.readouterr()
+    assert _prediction_logs(caplog)
+    assert API_KEY not in caplog.text
+    assert API_KEY not in captured.out
+    assert API_KEY not in captured.err
+    for log in _prediction_logs(caplog):
+        assert not any("key" in field.lower() for field in log)
